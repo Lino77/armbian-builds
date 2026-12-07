@@ -1,6 +1,6 @@
 name: 'Fix BOOT partition type'
 author: 'Stefan Dej'
-description: 'Change partition type of BOOT partition to 0c - W95 FAT32 (LBA)'
+description: 'Change partition type of BOOT partition to W95 FAT32 (LBA) for MBR or Microsoft basic data for GPT'
 
 runs:
   using: 'composite'
@@ -19,35 +19,44 @@ runs:
         echo "::endgroup::"
         echo "disk_label=${DISK_LABEL}" >> $GITHUB_OUTPUT
 
-    - name: Get partition index with type 'ea'
+    - name: Get partition index (MBR 'ea' or GPT 'Linux extended boot')
       id: get-partition
-      if: steps.check-disk.outputs.disk_label == 'dos'
+      if: steps.check-disk.outputs.disk_label == 'dos' || steps.check-disk.outputs.disk_label == 'gpt'
       shell: bash
       working-directory: "./build/output/images/"
       run: |
-        echo "::group::Finding partition with type 'ea'"
-        PARTITION_INDEX=$(fdisk -l *.img | grep -i "ea Linux extended" | awk '{print $1}' | grep -o '[0-9]*$' || echo "")
+        echo "::group::Finding extended boot partition"
+        if [ "${{ steps.check-disk.outputs.disk_label }}" == "dos" ]; then
+          PARTITION_INDEX=$(fdisk -l *.img | grep -i "ea Linux extended" | awk '{print $1}' | grep -o '[0-9]*$' || echo "")
+        elif [ "${{ steps.check-disk.outputs.disk_label }}" == "gpt" ]; then
+          PARTITION_INDEX=$(fdisk -l *.img | grep -i "Linux extended boot" | awk '{print $1}' | grep -o '[0-9]*$' || echo "")
+        fi
+
         if [ -z "${PARTITION_INDEX}" ]; then
-          echo "No partition with type 'ea' found"
+          echo "No matching boot partition found"
         fi
         echo "Found partition index: ${PARTITION_INDEX}"
         echo "::endgroup::"
         echo "partition_index=${PARTITION_INDEX}" >> $GITHUB_OUTPUT
 
-    - name: Change partition type to 0c
-      if: steps.check-disk.outputs.disk_label == 'dos' && steps.get-partition.outputs.partition_index != ''
+    - name: Change partition type
+      if: steps.get-partition.outputs.partition_index != ''
       shell: bash
       working-directory: "./build/output/images/"
       run: |
-        echo "::group::Changing partition type to 0c"
+        echo "::group::Changing partition type"
         IMAGE_FILE=$(ls *.img)
         echo "Image file: ${IMAGE_FILE}"
         echo "Partition index: ${{ steps.get-partition.outputs.partition_index }}"
-        sfdisk --part-type "${IMAGE_FILE}" ${{ steps.get-partition.outputs.partition_index }} 0c
+        if [ "${{ steps.check-disk.outputs.disk_label }}" == "dos" ]; then
+          sfdisk --part-type "${IMAGE_FILE}" ${{ steps.get-partition.outputs.partition_index }} 0c
+        elif [ "${{ steps.check-disk.outputs.disk_label }}" == "gpt" ]; then
+          sfdisk --part-type "${IMAGE_FILE}" ${{ steps.get-partition.outputs.partition_index }} EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+        fi
         echo "::endgroup::"
 
     - name: Show updated partition table
-      if: steps.check-disk.outputs.disk_label == 'dos' && steps.get-partition.outputs.partition_index != ''
+      if: steps.get-partition.outputs.partition_index != ''
       shell: bash
       working-directory: "./build/output/images/"
       run: |
